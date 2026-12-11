@@ -73,7 +73,7 @@ function from_qqb_id(s::String)
       n   = parse(Int64, last(spl))
       cfs = ZZ.(parse.(Int64, spl[1:(end - 2)]))
 
-      qqbval = sort(roots(QQBar, polynomial(ZZ, cfs)); by = root_sort_crit)[n]
+      qqbval = sort(roots(QQBar, Nemo.polynomial(ZZ, cfs)); by = root_sort_crit)[n]
 
       save_qqb_num(qqbval)
 
