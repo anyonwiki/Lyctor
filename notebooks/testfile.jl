@@ -1,12 +1,47 @@
 using TensorCategories, FusionRings, JSON, ProgressMeter, Oscar, UUIDs
-# Note: fabian doesn't have the new cats yet
 
+# Note: fabian doesn't have the new cats yet so max is 221
+# Set custom range for testing out code on small number of cats first
+range = 1:221
 
+# Importing fabians categories
+# We only care about the F-symbols at the moment so we will get
+# rid of duplicate cats first
+function group_by_property(f, lis)
+  isempty(lis) && return Vector{eltype(lis)}[]
 
-# Importing fabians categories 
-#allcodes = anyonwiki_keys(7)
+  # Use vector of tuples to preserve order: 
+  # (key, ind_of_first_occurrence)
+  keys_in_order = Tuple{Any, Int}[]
+  groups = Dict{Any, Vector{eltype(lis)}}()
 
-#allcats = [ anyonwiki(k...) for k in allcodes ]
+  for (index, el) in enumerate(lis)
+    key = f(el)
+    # if key is new 
+    if !haskey(groups, key)
+      # create collection for key 
+      groups[key] = eltype(lis)[]
+      # store index of key to 
+      push!(keys_in_order, (key, index))
+    end
+    # push element to group whose values evaluate to f(el)
+    push!(groups[key], el)
+  end
+
+  # Sort keys_in_order by index
+  sort!(keys_in_order; by = x -> x[2])
+
+  return [groups[key] for (key, _) in keys_in_order]
+end
+
+nonequivcodes =
+  first.(group_by_property(k -> k[1:5], anyonwiki_keys(7) ) )
+
+allcats = []
+
+@showprogress desc="loading cats" for i in range
+  push!(allcats, anyonwiki(nonequivcodes[i]...))
+end
 
 # create a list of embeddings from AbsSimpleNumField to QQBar
 function tofl( x::AcbFieldElem )
@@ -44,35 +79,38 @@ function qqbembim(c)
   hom( r, QQBar, rts[ind] )
 end
 
-#allembeddings = [ qqbembim(c) for c in allcats ] 
+allembeddings = []
+@showprogress desc="computing embeddings" for c in allcats
+  push!(allembeddings,qqbembim(c))
+end
 
 # convert Fabian's F-symbols to my format
 
-function tofl( x::AcbFieldElem )
-  return Float64(real(x)) + Float64(imag(x)) * im
-end
-
-function fix_F_symbols( cat, emb, p )
+# With permutation
+#=
+function fix_F_symbols_perm( cat, emb, p )
   mt = multiplication_table(cat)
-  fr = Lyctr.fusion_ring(mt)
+  fr = Lyctor.fusion_ring(mt)
   
   formal_fs = F_symbols(fr, field = base_ring(cat), embedding = emb)
-  d = F_symbols(cat)
+  d = F_symbols(cat, convention = :bonderson)
   
   fix_key( v ) = (v[p[1]],v[p[2]],v[p[3]],v[p[4]],v[p[5]],1,1,v[p[6]],1,1) 
   gert_d = Dict( fix_key(v) => val for (v,val) in d  )
 
   F_symbols( gert_d, polynomial_ring(formal_fs), invdict(formal_fs), emb, mt )
 end
+=#
 
-function fix_F_symbols_no_perm( cat, emb )
+function fix_F_symbols( cat, emb )
   mt = multiplication_table(cat)
-  fr = Lyctr.fusion_ring(mt)
+  fr = Lyctor.fusion_ring(mt)
   
-  formal_fs = F_symbols(fr, field = base_ring(cat), embedding = emb)
-  d = F_symbols(cat)
+  formal_fs =
+    F_symbols(fr, field = base_ring(cat), embedding = emb)
+  d = F_symbols(cat, convention = :bonderson)
   
-  fix_key( v ) = (v[1],v[2],v[3],v[4],v[1],1,1,v[2],1,1) 
+  fix_key( v ) = (v[1],v[2],v[3],v[4],v[5],1,1,v[6],1,1) 
   gert_d = Dict( fix_key(v) => val for (v,val) in d  )
 
 
@@ -80,303 +118,15 @@ function fix_F_symbols_no_perm( cat, emb )
 end
 
 
-function check_pentagon_equations(cat,perm)
-  r     = rank(cat)
-  mt    = multiplication_table(cat)
-  fsymb = Dict( k[perm] => v for (k,v) in F_symbols(cat) )
-  labels = collect(keys(fsymb))
-  K = base_ring(cat)
-
-
-  fs(v) = !haskey(fsymb, v) ? K(0) : fsymb[v]
-
-  # check polynomials for which pent eqn has nonzero LHS
-  nl1 = length(labels)
-  @showprogress desc="Checking eqns with nonzero lhs" dt=1 for i in 1:nl1
-    f, c, d, e, g, l = labels[i]
-
-    function is_match(v)
-      return v[3] == l && v[4] == e && v[5] == f
-    end
-
-    matches = filter(is_match, labels)
-    nl2 = length(matches)
-    for j in 1:nl2
-      a, b, _, _, _, k = matches[j]
-
-      fac1     = fs([f, c, d, e, g, l])
-      fac2     = fs([a, b, l, e, f, k])
-      fac3(hh) = fs([a, b, c, g, f, hh])
-      fac4(hh) = fs([a, hh, d, e, g, k])
-      fac5(hh) = fs([b, c, d, k, hh, l])
-
-      lhs = fac1 * fac2
-      rhs = sum( fac3(h) * fac4(h) * fac5(h) for h ∈ 1:r; init = K(0) )
-      pol = lhs - rhs
-
-      if pol != K(0)
-        println("NONZERO LHS POL")
-        @info "a, b, c, d, e, f, g, k, l: " ( a, b, c, d, e, f ,g, k, l )
-        @info "lhs" lhs
-        @info "rhs" rhs
-        return (false,pol)
-      end
-    end
-  end
-
-  # add polynomials for which pent eqn has zero LHS and nonzero RHS
-  # This is done by constructing the symmetric tree with non-existent 
-  # bottom fusion channel N[f,l,e] and matching the other labels
-
-  fr = fusion_ring(mt)
-  sc = nonzero_structure_constants(fr)
-  zsc = Tuple{Int64, Int64, Int64}[]
-
-  for i in 1:r, j in 1:r, k in 1:r
-    v = (i, j, k)
-    if v ∉ sc
-      push!(zsc, v)
-    end
-  end
-
-  @showprogress desc="Checking eqns with zero lhs" dt=1 for n1 in zsc
-    f, l, e = n1
-
-    function is_match2(v)::Bool
-      return v[3] == f
-    end
-
-    function is_match3(v)::Bool
-      return v[3] == l
-    end
-
-    matches2 = filter(is_match2, sc)
-    matches3 = filter(is_match3, sc)
-    nl2 = length(matches2)
-    nl3 = length(matches3)
-
-    for n2 in matches2, n3 in matches3, k in 1:r, g in 1:r
-      a, b, = n2
-      c, d, = n3
-      fac3(hh) = fs([a, b, c, g, f, hh])
-      fac4(hh) = fs([a, hh, d, e, g, k])
-      fac5(hh) = fs([b, c, d, k, hh, l])
-
-      pol = sum( fac3(h) * fac4(h) * fac5(h) for h ∈ 1:r; init = K(0) )
-
-      if pol != K(0)
-        println("ZERO LHS POL")
-        @info "a, b, c, d, e, f, g, k, l: " ( a, b, c, d, e, f ,g, k, l )
-        @info "rhs" pol
-        return (false,pol)
-      end
-    end
-  end
-
-  return ( true, nothing )
+@showprogress desc="checking pentagon equations" for i in range
+  check = check_pentagon_equations2(i)
+  !(typeof(check)<:Tuple) && throw(allcats[i].name)
+  if first(check) == false
+    println(allcats[i].name, " : false eqn: ", check[2])
+    println("")
+    break 
+  end 
 end
-
-
-# Checking pentagon equations
-
-function group_by_property(f, lis)
-  isempty(lis) && return Vector{eltype(lis)}[]
-
-  # Use vector of tuples to preserve order: 
-  # (key, ind_of_first_occurrence)
-  keys_in_order = Tuple{Any, Int}[]
-  groups = Dict{Any, Vector{eltype(lis)}}()
-
-  for (index, el) in enumerate(lis)
-    key = f(el)
-    # if key is new 
-    if !haskey(groups, key)
-      # create collection for key 
-      groups[key] = eltype(lis)[]
-      # store index of key to 
-      push!(keys_in_order, (key, index))
-    end
-    # push element to group whose values evaluate to f(el)
-    push!(groups[key], el)
-  end
-
-  # Sort keys_in_order by index
-  sort!(keys_in_order; by = x -> x[2])
-
-  return [groups[key] for (key, _) in keys_in_order]
-end
-
-allcodes = anyonwiki_keys(7)
-
-#allcats = [ anyonwiki(k...) for k in allcodes ]
-#nonequivkeys = first.(group_by_property(k -> k[1:5], anyonwiki_keys(7) ) )
-
-#nonequivcats = []
-#@showprogress desc="Loading cats" for k in nonequivkeys
-#  push!( nonequivcats, anyonwiki(k...) )
-#end 
-
-function check_pentagon_equations2(cat,perm;inv = false)
-  fsymb =
-    if inv
-      Dict( k[perm] => v for (k,v) in inverse_F_symbols(cat) )
-    else
-      Dict( k[perm] => v for (k,v) in F_symbols(cat) )
-    end
-  
-  r = rank(cat)
-  mt = multiplication_table(cat)
-  n_checked = 0
-  K = base_ring(cat)
-
-  getF(v) = haskey(fsymb,v) ? fsymb[v] : throw("KeyNotFound")
-
-  @inbounds for a in 1:r, b in 1:r, c in 1:r, d in 1:r
-    for f in 1:r
-      mt[a, b, f] == 0 && continue      # a×b -> f
-      for l in 1:r
-        mt[c, d, l] == 0 && continue     # c×d -> l
-        for g in 1:r
-          mt[f, c, g] == 0 && continue   # f×c -> g  (g = total of a,b,c)
-          for k in 1:r
-            mt[b, l, k] == 0 && continue   # b×l -> k (k = total of b,c,d)
-            for e in 1:r
-              mt[g, d, e] * mt[f, l, e] * mt[a, k, e] == 0 && continue
-              # note: we don't check equations where LHS = 0 yet.
-
-              lhs =
-                try
-                  getF([f, c, d, e, g, l]) * getF([a, b, l, e, f, k])
-                catch error
-                  return false,  ( a, b, c, d, e, f, g, k, l, "lhs", "KeyNotFound" )
-                end
-
-              rhs = K(0)
-                try
-                  for h in 1:r
-                    mt[b, c, h] == 0 && continue   # b×c -> h
-                    mt[a, h, g] == 0 && continue   # a×h -> g
-                    mt[h, d, k] == 0 && continue   # h×d -> k
-                    rhs += getF([a, b, c, g, f, h]) *
-                        getF([a, h, d, e, g, k]) *
-                        getF([b, c, d, k, h, l])
-                  end
-                catch error
-                    return false,  ( a, b, c, d, e, f, g, k, l, "RHS", "KeyNotFound" )
-                end
-
-              if lhs - rhs != 0
-                return false, ( a, b, c, d, e, f, g, k, l, lhs, rhs )
-              end
-
-            end
-          end
-        end
-      end
-    end
-  end
-
-  return true, (0,0,0,0,0,0,0,0,0,0,0,0)
-end
-
-
-function group_by_property(f, lis)
-  isempty(lis) && return Vector{eltype(lis)}[]
-
-  # Use vector of tuples to preserve order: 
-  # (key, ind_of_first_occurrence)
-  keys_in_order = Tuple{Any, Int}[]
-  groups = Dict{Any, Vector{eltype(lis)}}()
-
-  for (index, el) in enumerate(lis)
-    key = f(el)
-    # if key is new 
-    if !haskey(groups, key)
-      # create collection for key 
-      groups[key] = eltype(lis)[]
-      # store index of key to 
-      push!(keys_in_order, (key, index))
-    end
-    # push element to group whose values evaluate to f(el)
-    push!(groups[key], el)
-  end
-
-  # Sort keys_in_order by index
-  sort!(keys_in_order; by = x -> x[2])
-
-  return [groups[key] for (key, _) in keys_in_order]
-end
-
-
-function formal_F_matrices(flabels)
-  grouped_labels = group_by_property(l -> l[1:4], flabels)
-
-  function formal_fmat(lbls)
-    # associativity of fusion ring assures size of lbls is square
-    m = Int64(sqrt(size(lbls, 1)))
-    return reshape(lbls, m, m)
-  end
-
-  return formal_fmat.(grouped_labels)
-end
-
-function value(fsymb, fmat)
-  n = size(fmat,1)
-  [ fsymb[fmat[i,j]] for i in 1:n, j in 1:n ]
-end
-
-
-function inverse_F_symbols(cat)
-  fs = F_symbols(cat)
-  # matrices of labels of F-symbols
-  lmats = formal_F_matrices(collect(keys((fs))))
-  # matrices of values of F-symbols
-  R  = base_ring(cat)
-  FF = fraction_field(R)
-
-  Fmats = map( m -> matrix( FF, value(fs, m) ), lmats )
-
-  # since the labels of an F-matrix denote the anyon
-  # types the label sets need to be swapped for inverse
-  # F symbols to make sense 
-  swap_labels(tt) = tt[[1, 2, 3, 4, 6, 5]]
-  function swap_labels(m::Matrix)
-      [ swap_labels( m[i,j] ) for i in 1:nrows(m), j in 1:ncols(m) ]
-  end
-
-  invlmats = swap_labels.(lmats)
-
-  invFmats = inv.(Fmats)
-
-  d = Dict{Vector{Int64},FieldElem}()
-  for ind ∈ eachindex(invlmats)
-    for i ∈ 1:nrows(invlmats[ind]), j ∈ 1:ncols(invlmats[ind])
-      push!(d, invlmats[ind][i,j] => invFmats[ind][i,j] )
-    end
-  end
-
-  d
-end
-
-
-
-
-S_6 = symmetric_group(6)
-
-@showprogress for el in S_6
-  println("=== Checking pentagon eqns for label permutation ", el)
-   for cat in nonequivcats[2:end] #don't need to check trivial cat 
-    println("> ",cat.name)
-    check = check_pentagon_equations2(cat,Vector(el),inv=true)
-    !(typeof(check)<:Tuple) && throw(cat.name)
-    if first(check) == false
-      println(cat.name, " : false eqn: ", check[2])
-      println("")
-      break 
-    end 
-  end
-end
-
 
 
 
@@ -423,7 +173,7 @@ perms
 #=
 maxindex = 989
 
-symbols_dir = "/home/gert/Projects/Lyctr.jl/src/data/mathematica/Symbols/"
+symbols_dir = "/home/gert/Projects/Lyctor.jl/src/data/mathematica/Symbols/"
 fns = readdir(symbols_dir)[1:maxindex]
 fn_to_code(fn::String) = parse.(Int64,split(fn[9:end-3],"_"))
 cat_codes = fn_to_code.(fns)
@@ -484,7 +234,7 @@ function fusion_ring_from_data( data )
   for l in structconst
     arr[l[1],l[2],l[3]] = 1
   end
-  Lyctr.fusion_ring(arr)
+  Lyctor.fusion_ring(arr)
 end
 
 function toqqb(tuple)
@@ -577,13 +327,13 @@ end
 
 #=
 inviddict =
-  if "id_dict.json" ∈ readdir("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/")
+  if "id_dict.json" ∈ readdir("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/")
     println("Using saved uuids")
-    JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/id_dict.json")
+    JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/id_dict.json")
   else
     println("WARNING: Creating new uuidtocodedict!!!")
     uuidtocodedict = Dict(string(UUIDs.uuid1())=>c for c in cat_codes)
-    write_json("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/id_dict.json",uuidtocodedict)
+    write_json("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/id_dict.json",uuidtocodedict)
     uuidtocodedict
   end
 
@@ -592,11 +342,11 @@ iddict = Dict( v => k for (k,v) in inviddict )
 catid(c) = iddict[c]
 
 
-qqb_id = Lyctr.qqb_id
+qqb_id = Lyctor.qqb_id
 
-qqbd = Lyctr.qqb_dict
+qqbd = Lyctor.qqb_dict
 
-datadir = "/home/gert/Projects/Lyctr.jl/src/data/"
+datadir = "/home/gert/Projects/Lyctor.jl/src/data/"
 println("importing ids")
 newids  = Oscar.load(joinpath( datadir, "qqb_ids.mrdi"))
 println("importing vals")
@@ -760,17 +510,17 @@ end
 
 #=
 println("Loading data")
-inv_id_dict = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/id_dict.json")
+inv_id_dict = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/id_dict.json")
 tocode(s::String) = parse.(Int64,split(s,"_")) 
 id_dict = Dict( v => k for (k,v) in id_dict  )
 
-all_fsymbols = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/f_symbols_qqb.json",Dict{String,Any})["data"]
-#all_psymbols = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/p_symbols_qqb.json",Dict{String,Any})["data"]
-#all_rsymbols = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/r_symbols_qqb.json",Dict{String,Any})["data"]
-#properties = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/cat_props.json",Dict{String,Any})
-all_qdims  = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/quantum_dims.json",Dict{String,Any})
-all_s_mats = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/s_matrices.json",Dict{String,Any})
-all_twists = JSON.parsefile("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/spins.json",Dict{String,Any})
+all_fsymbols = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/f_symbols_qqb.json",Dict{String,Any})["data"]
+#all_psymbols = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/p_symbols_qqb.json",Dict{String,Any})["data"]
+#all_rsymbols = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/r_symbols_qqb.json",Dict{String,Any})["data"]
+#properties = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/cat_props.json",Dict{String,Any})
+all_qdims  = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/quantum_dims.json",Dict{String,Any})
+all_s_mats = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/s_matrices.json",Dict{String,Any})
+all_twists = JSON.parsefile("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/spins.json",Dict{String,Any})
 
 println("Loaded all data")
 
@@ -826,7 +576,7 @@ function fus_cat_to_dict(id::String)
         n   = parse(Int64, last(spl))
         cfs = ZZ.(parse.(Int64, spl[1:(end - 2)]))
 
-        qqbval = sort(roots(QQBar, Oscar.polynomial(ZZ, cfs)); by = Lyctr.root_sort_crit)[n]
+        qqbval = sort(roots(QQBar, Oscar.polynomial(ZZ, cfs)); by = Lyctor.root_sort_crit)[n]
 
         path = joinpath(datadir, "split_number_data", s*".mrdi")
         Oscar.save(path, qqbval)
@@ -1006,7 +756,7 @@ allcats = Dict(
 write_json( datadir * "MultFreeFusionCategories.json" , allcats, )
 
 #=
-datadir =  "/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/"
+datadir =  "/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/"
 fdata = JSON.parsefile(joinpath(datadir,"unitary_f_symbols_qqb.json"))
 rdata = JSON.parsefile(joinpath(datadir,"unitary_r_symbols_qqb.json"))
 pdata = JSON.parsefile(joinpath(datadir,"unitary_p_symbols_qqb.json"))
@@ -1041,7 +791,7 @@ function fusion_ring_from_fsymbols( fdict )
   for l in structconst
     arr[l[1],l[2],l[3]] = 1
   end
-  Lyctr.replace_by_known(Lyctr.fusion_ring(arr))
+  Lyctor.replace_by_known(Lyctor.fusion_ring(arr))
 end
 
 
@@ -1161,7 +911,7 @@ end
 
 function fusion_cat_to_dict(cat::SkeletalFusionCat)
   fr = fusion_ring(cat)
-  c = Lyctr.anyonwiki_code(fr)
+  c = Lyctor.anyonwiki_code(fr)
 
   fdict = dict(F_symbols(cat))
   fsymb = Dict( tuptostrk(k) => qqbinvdict[v] for (k,v) in fdict )
@@ -1180,7 +930,7 @@ function fusion_cat_to_dict(cat::SkeletalFusionCat)
     
   data =
     Dict(
-      "fusion_ring"                   => fusion_ring_id(Lyctr.anyonwiki_code(fr)),
+      "fusion_ring"                   => fusion_ring_id(Lyctor.anyonwiki_code(fr)),
       "id"                            => fix_fusion_cat_id(fusion_cat_id(cat)),
       "f_symbols"                     => fsymb,
       "r_symbols"                     => rsymb,
@@ -1288,7 +1038,7 @@ end
 
 fusion_cat_to_dict(cats[234])
 
-export_fusion_cats("/home/gert/Projects/Lyctr.jl/src/data/fusion_categories/fusion_categories_ug1.json", cats)
+export_fusion_cats("/home/gert/Projects/Lyctor.jl/src/data/fusion_categories/fusion_categories_ug1.json", cats)
 =#
 
 
