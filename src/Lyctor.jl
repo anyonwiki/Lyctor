@@ -1,4 +1,4 @@
-module Lyctr
+module Lyctor
 
 using  Oscar
 import Oscar: evaluate, polynomial_ring, sparse_matrix, snf, ring, embedding, base_field
